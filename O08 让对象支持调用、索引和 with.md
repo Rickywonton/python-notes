@@ -615,6 +615,75 @@ except RuntimeError as error:
 
 **动手做 lab02 的 `NoGradContext`**。把 `recording` 对应到 `GRAD_ENABLED`，把 `self.before` 对应到 `self._prev_mode`。后者在练习文件里有初值，进入时仍要重新读取当时的实际状态。这里只用一个布尔值模拟是否记录计算过程，暂时不需要求导知识。
 
+### 4.8　投篮机试算 · 同一个对象连续进入两层
+
+上一节的两次 `Pause()` 各创建了一个对象。如果裁判用同一台投篮机 `m` 连续写两层 `with m:`，两次进入时的 `self` 都是它。第二次赋值会把第一次保存的 `True` 覆盖成 `False`。这时可以让每次进入都往列表末尾追加一个旧值，每次退出都取走最后一个值。这就是**栈的后进先出**。
+
+先问一句，裁判试算时希望暂停什么？他需要看见新得分，所以计算照常进行，调用次数也继续增加。只有正式历史暂停写入。下面把两步计分合进一个 `Method`，专门观察记录开关。
+
+```python
+class Method:
+    def __init__(self):
+        self.scale = 2
+        self.bias = -2
+        self.recording = True
+        self.history = []
+        self.call_count = 0
+        self._states = []
+
+    def __call__(self, hit):
+        self.call_count += 1
+        score = max(0, hit * self.scale + self.bias)
+        if self.recording:
+            self.history.append(score)
+        return score
+
+    def __enter__(self):
+        self._states.append(self.recording)
+        self.recording = False
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.recording = self._states.pop()
+        return False
+
+m = Method()
+m(4)
+with m as scorer:
+    scorer.scale = 1
+    print("试算", scorer(9))
+    try:
+        with m:
+            m(6)
+            raise ValueError("取消这次试算")
+    except ValueError:
+        print("回到外层", m.recording, m._states)
+
+print("离开外层", m.recording, m._states)
+print("正式计分", m(7))
+print("历史与调用次数", m.history, m.call_count)
+```
+
+```text
+试算 7
+回到外层 False [True]
+离开外层 True []
+正式计分 5
+历史与调用次数 [6, 5] 4
+```
+
+| 时刻 | `m._states` | `m.recording` | 发生了什么 |
+| --- | --- | --- | --- |
+| 进入外层 | `[True]` | `False` | 保存正式计分时的开关，暂停记录 |
+| 进入内层 | `[True, False]` | `False` | 内层记住进入时已经暂停 |
+| 内层抛错并退出 | `[True]` | `False` | `pop()` 取出 `False`，外层的 `except` 接到异常 |
+| 外层正常退出 | `[]` | `True` | 再次 `pop()`，恢复正式记录 |
+
+注意最后一次命中 7 球得到 **5 分**。退出方法只恢复了 `recording`，倍率依然为 1。若删去 `__enter__` 的 `return self`，`as scorer` 就会收到 `None`。若在 `__exit__` 里只写 `return False`，Python 仍会传递异常，但没有任何语句负责恢复记录开关。
+
+> [!question]- 自检 · 如果把捕获异常的 `try/except` 移到两层 `with` 外面，捕获时能看到什么？
+> 异常依次穿过内层和外层，两次退出都在捕获前完成。此时 `m.recording` 为 `True`，`m._states` 为空，`m.history` 仍为 `[6]`。
+
 ## 5. 独立练习与分段检查
 
 不看示例，写一个 `ScoreBook`，创建时传入一份成绩列表，`len(book)` 返回次数，`book[-1]` 取得最近一次成绩，`book(80)` 返回不低于 80 分的次数。用 `[60, 80, 95]` 检查，应依次得到 `3`、`95`、`2`。
