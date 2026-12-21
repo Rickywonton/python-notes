@@ -221,6 +221,281 @@ print(bonus.apply(90), bonus.count)
 
 ## 4. 离开 with 时，应该恢复成什么？
 
+### 4.1　先看缩进，哪几行需要用到文件？
+
+假设成绩文件中只有一行 `90`。你想读出成绩，给它加 5 分，再打印结果。文件读完就可以关掉，后面的加法只需要刚才读出的数字。先看平时读取文件的写法。
+
+```text
+with open("scores.txt", "r", encoding="utf-8") as f:
+    line = f.readline()
+    score = int(line)
+
+print(score + 5)
+```
+
+从左到右读第一行，再沿着缩进往下看。
+
+| 代码 | 执行时发生的事 |
+| --- | --- |
+| `open("scores.txt", "r", encoding="utf-8")` | 打开文件。`"r"` 表示读取，`encoding` 指定怎样把文件里的字节读成文字 |
+| `with … as f:` | Python 让文件对象进入工作状态，把进入时返回的对象交给名字 `f`。这里返回的恰好是文件对象自己 |
+| 两行缩进 | `readline()` 读一行文字，`int` 把文字转成整数 |
+| 退回行首 | Python 先执行退出操作，文件在这里关闭，然后才执行 `print(score + 5)` |
+
+把 `with` 读成一句话，**在这段缩进里使用某个对象提供的环境，离开这段代码时请这个对象收尾。** 哪些事算收尾由对象决定。对文件来说是关闭，对稍后的成绩试算来说是恢复原来的记录开关。
+
+上面是有文件时的写法。下面用 Python 自带的 `StringIO` 做同一个实验。它把一段字符串当作可读写的文本文件放在内存里，直接运行即可。
+
+```python
+from io import StringIO
+
+source = StringIO("90\n")
+print("进入前", source.closed)
+with source as f:
+    print("里面", f is source, f.closed)
+    score = int(f.readline())
+print("出来后", f.closed)
+print("加分后", score + 5)
+```
+
+```text
+进入前 False
+里面 True False
+出来后 True
+加分后 95
+```
+
+`closed` 是一个布尔属性，`True` 表示已经关闭。这里有两个容易忽略的细节。
+
+- `source` 在进入前就已经打开。是执行 `StringIO(...)` 时创建了它，`with` 负责安排进入和退出。真实文件也可以先执行 `source = open(...)` 再写 `with source as f:`。
+- **缩进结束后，`f` 和 `score` 两个名字仍然能用。** `with` 在这里没有创建新的局部作用域。`f` 仍指向那个文件对象，只是文件已关闭，再调用 `f.readline()` 会抛出 `ValueError`。读出的整数 90 可以继续参加运算。
+
+### 4.2　直接把 close 写在最后一行会怎样？
+
+把刚才的 `90` 换成「缺考」。`int("缺考")` 会抛出 `ValueError`。先猜下面的两个文件，哪一个能执行到关闭操作？
+
+```python
+from io import StringIO
+
+first = StringIO("缺考")
+try:
+    score = int(first.readline())
+    first.close()
+except ValueError:
+    print("顺着往下写，文件关闭了吗？", first.closed)
+    first.close()  # 实验结束，手动补上关闭
+
+second = StringIO("缺考")
+try:
+    with second as f:
+        score = int(f.readline())
+except ValueError:
+    print("使用 with，文件关闭了吗？", second.closed)
+```
+
+```text
+顺着往下写，文件关闭了吗？ False
+使用 with，文件关闭了吗？ True
+```
+
+第一段，转换失败就跳去找 `except`，跳过了紧跟着的 `first.close()`。第二段，异常要离开 `with` 的范围，Python 先请文件对象执行退出操作，然后外面的 `except` 才接到异常。
+
+用 P04 学过的 `finally`，也能把这个文件的关闭时机写清楚。下面两种写法在本例中有相同的清理效果。
+
+```python
+from io import StringIO
+
+f = StringIO("90")
+try:
+    score = int(f.read())
+finally:
+    f.close()
+print(score, f.closed)
+
+with StringIO("90") as f:
+    score = int(f.read())
+print(score, f.closed)
+```
+
+```text
+90 True
+90 True
+```
+
+第一种写法由使用文件的人安排 `finally` 和 `close()`。第二种写法由文件对象提供收尾规则，使用它的人用缩进标出范围。换成临时改设置，收尾规则也可以换成「记住旧设置，退出时恢复」。
+
+### 4.3　谁负责进入和退出？as 到底接住了什么？
+
+能配合 `with` 管理一段代码执行环境的对象叫**上下文管理器**。这里的「上下文」可以理解成这段代码执行时依赖的条件，例如文件正打开着、成绩记录暂时关闭。管理器和 Python 之间的约定叫**上下文管理协议**。
+
+```text
+with 表达式 as 名字:
+    需要这个环境的代码
+离开环境后继续执行的代码
+```
+
+还记得 `a = Student("小明")` 吗？现在有两步很像赋值的动作。先计算表达式得到管理器，再把管理器进入时的返回值交给 `as` 后面的名字。我们故意让它们是两个不同的对象，看清谁负责什么。
+
+```python
+class ScoreSession:
+    def __init__(self):
+        print("1 创建管理器")
+        self.scores = [90, 85]
+
+    def __enter__(self):
+        print("2 进入")
+        return self.scores
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        print("4 退出", exc_type, exc_value, traceback)
+        return False
+
+session = ScoreSession()
+with session as scores:
+    print("3 在里面", scores is session, scores is session.scores)
+    scores.append(76)
+print("5 出来后", session.scores)
+```
+
+```text
+1 创建管理器
+2 进入
+3 在里面 False True
+4 退出 None None None
+5 出来后 [90, 85, 76]
+```
+
+| 顺序 | 谁在做事 | 用已经学过的语法理解 |
+| --- | --- | --- |
+| 1 | `ScoreSession()` | 创建管理器，`__init__` 准备列表 |
+| 2 | Python 让管理器进入 | 本例可以读成 `scores = session.__enter__()` |
+| 3 | 你写的缩进代码 | `scores` 指向列表，因而能调用 `append` |
+| 4 | Python 让原来的管理器退出 | 正常结束时可以读成 `session.__exit__(None, None, None)` |
+| 5 | 后面的代码 | 列表中仍有 76。这里的退出方法只负责打印，保留了刚才的修改 |
+
+**`as` 接收的是 `__enter__` 的返回值。** 上例用 `return self.scores` 得到列表，后面的 `Pause` 用 `return self` 得到管理器自己。省略 `return` 时得到 `None`。无论返回什么，执行退出方法的都是最初的管理器。
+
+如果只想让某个设置在一段代码里生效，可以省略整个 `as 名字`。把上例的 `with session as scores:` 和下面两行缩进一起换成以下两行，观察 2 和 4 是否仍然出现。
+
+```text
+with session:
+    print("3 只使用环境")
+```
+
+### 4.4　什么时候算离开？提前 return 也算吗？
+
+只要成功进入，控制流程在离开这段缩进时就会先经过退出方法。拿一段有提前返回的函数验证。先猜「退出」和「调用者拿到」谁先出现。
+
+```python
+class Trace:
+    def __enter__(self):
+        print("进入")
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        print("退出", exc_type)
+
+def first_score():
+    with Trace():
+        print("准备返回")
+        return 90
+
+print("调用者拿到", first_score())
+```
+
+```text
+进入
+准备返回
+退出 None
+调用者拿到 90
+```
+
+Python 先求出要返回的值 90，退出方法执行完毕后，调用者才拿到它。`return` 属于正常离开，所以 `exc_type` 是 `None`。循环中的 `break`、`continue` 也一样，先看这次跳转有没有跨出 `with` 的范围。如果整个循环都在 `with` 里面，结束一次循环时仍可能留在同一个环境中。
+
+> [!note]- 选读 · 进入时就失败了呢？
+> 如果 `open(...)` 找不到文件，连管理器都没得到。如果管理器的 `__enter__` 自己抛出异常，这一层也还没成功进入。这两种情况下，缩进里的代码不会执行，Python 也不会调用这一层的 `__exit__`。写管理器时，进入过程中已取得的资源要在进入失败时自行清理。
+
+### 4.5　退出方法为什么有三个额外参数？返回值给了谁？
+
+当错误从缩进里传出来，管理器可以根据错误信息决定怎样收尾，以及是否让外面继续处理。用同一个错误运行两次，只改变退出方法交给 Python 的决定。
+
+```python
+class Check:
+    def __init__(self, suppress):
+        self.suppress = suppress
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if exc_type is ValueError:
+            print("退出时收到", exc_type.__name__, str(exc_value))
+            return self.suppress
+        return False
+
+for choice in [False, True]:
+    print("本次选择", choice)
+    try:
+        with Check(choice):
+            raise ValueError("分数无效")
+            print("块内下一行")
+        print("已到 with 后面")
+    except ValueError:
+        print("外层接到了错误")
+```
+
+```text
+本次选择 False
+退出时收到 ValueError 分数无效
+外层接到了错误
+本次选择 True
+退出时收到 ValueError 分数无效
+已到 with 后面
+```
+
+- `exc_type` 是异常的类型，本例是 `ValueError`。`.__name__` 取出它的名称。
+- `exc_value` 是这一次抛出的异常对象，`str(exc_value)` 得到「分数无效」。
+- `traceback` 是回溯对象，记录出错时经过的调用位置。常见的参数名还有 `exc_tb`。
+
+**两次都跳过了「块内下一行」。** 出错后，执行已经离开那段缩进。`__exit__` 返回假值（例如 `False` 或 `None`）时，异常继续向外传。返回真值时，Python 视为这次异常已处理，从整个 `with` 后面继续。正常离开时三个参数都是 `None`，返回值对正常流程没有影响。
+
+如果你只想恢复设置，把错误交给外层处理，就在恢复后返回 `False`。这也是下面 `Pause` 的选择。
+
+### 4.6　嵌套时，先进去的为什么后出来？
+
+把两层缩进想成两段各有起点和终点的时间。外层仍在执行时，里面可以暂时进入另一个环境。
+
+```python
+class Trace:
+    def __init__(self, name):
+        self.name = name
+
+    def __enter__(self):
+        print("进入", self.name)
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        print("退出", self.name)
+
+with Trace("外层"):
+    with Trace("内层"):
+        print("正在计算")
+    print("只剩外层")
+print("全部结束")
+```
+
+```text
+进入 外层
+进入 内层
+正在计算
+退出 内层
+只剩外层
+退出 外层
+全部结束
+```
+
+读到「只剩外层」时，内层已经收尾，外层的设置还应该生效。接下来把打印换成实际操作。假如外层把记录从开改成关，内层进入时看到的就是关。内层离开要恢复成关，直到外层也离开才恢复成开。试着在下面的代码里找一找，两次进入分别把旧值存到了哪里。
+
+### 4.7　回到实验 · 临时关闭成绩记录
+
 先从熟悉的布尔变量开始。假设程序平时要记录成绩，试算期间暂时关掉记录。退出试算时需要恢复原来的设置，即使中途计算失败也一样。
 
 从 P04 回忆 `with`。进入时调用 `__enter__`，它的返回值会赋给 `as` 后的变量。成功进入后，退出代码块时调用 `__exit__`。下面给每次试算各创建一个对象，让它负责记住自己进入前的状态。
