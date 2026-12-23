@@ -14,7 +14,7 @@
 
 ## 投篮机计分练习
 
-从 [P01–P04 配套笔记](shooting-practice.md) 入手，用成绩表复习嵌套列表的复制、同分排序、`nonlocal`、闭包和装饰器，再用计时器观察 `with` 退出时发生的事。
+从 [P01–P04 配套笔记](shooting-practice.md) 入手，用成绩表复习嵌套列表的复制、同分排序、`nonlocal`、闭包和装饰器，再用计时器观察 `with` 退出时发生的事。个人练习源码见 [po_project/main.py](po_project/main.py)（含 [题目说明](po_project/README.md) 与 [自查](po_project/%E8%87%AA%E6%9F%A5.md)）。
 
 | 在程序里遇到的问题 | 对应小节 |
 | --- | --- |
